@@ -1,0 +1,529 @@
+--// STANDALONE TRIGGERBOT BY WRAITH (BLACK / WHITE / GRAY)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+--// INSTANCE KILL SWITCH
+local scriptId = math.random(1, 1000000)
+_G.WraithTriggerbotId = scriptId
+local function isCurrent()
+	return _G.WraithTriggerbotId == scriptId
+end
+
+--// CONFIG
+local Config = {
+	Enabled = true,
+	TeamCheck = true,
+	MaxDistance = 350,
+	FireDelay = 0.03,
+	HoldDuration = 0.02,
+	RequireTool = false,
+	GuiKeybind = Enum.KeyCode.RightShift
+}
+
+local isFiring = false
+local lastFireTime = 0
+
+--// HELPER: TEAM & CHARACTER VALIDATION
+local function isEnemyCharacter(model)
+	if not model or not model:IsA("Model") then
+		return false
+	end
+
+	local char = player.Character
+	if char and (model == char or model:IsDescendantOf(char)) then
+		return false
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
+	if not hum or hum.Health <= 0 or not root then
+		return false
+	end
+
+	local targetPlayer = Players:GetPlayerFromCharacter(model)
+	if Config.TeamCheck and targetPlayer and player.Team and targetPlayer.Team then
+		if targetPlayer.Team == player.Team then
+			return false
+		end
+	end
+
+	return true
+end
+
+local function hasEquippedTool()
+	if not Config.RequireTool then
+		return true
+	end
+	local char = player.Character
+	if not char then
+		return false
+	end
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") then
+			return true
+		end
+	end
+	return false
+end
+
+local function triggerFire()
+	if isFiring then return end
+	if tick() - lastFireTime < Config.FireDelay then return end
+
+	isFiring = true
+	lastFireTime = tick()
+
+	task.spawn(function()
+		local firedCustom = false
+		if typeof(mouse1press) == "function" and typeof(mouse1release) == "function" then
+			firedCustom = true
+			pcall(mouse1press)
+			task.wait(Config.HoldDuration)
+			pcall(mouse1release)
+		elseif typeof(mouse1click) == "function" then
+			firedCustom = true
+			pcall(mouse1click)
+			task.wait(Config.HoldDuration)
+		end
+
+		if not firedCustom then
+			local vp = camera and camera.ViewportSize or Vector2.new(1280, 720)
+			local x, y = vp.X * 0.5, vp.Y * 0.5
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+			end)
+			task.wait(Config.HoldDuration)
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+			end)
+		end
+
+		isFiring = false
+	end)
+end
+
+--// RAYCAST DETECTION LOOP
+local function getAimedEnemy()
+	if not camera then
+		camera = workspace.CurrentCamera
+		if not camera then return nil end
+	end
+
+	local viewportSize = camera.ViewportSize
+	local screenCenter = Vector2.new(viewportSize.X * 0.5, viewportSize.Y * 0.5)
+	local unitRay = camera:ViewportPointToRay(screenCenter.X, screenCenter.Y)
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {}
+	if player.Character then
+		table.insert(ignoreList, player.Character)
+	end
+	rayParams.FilterDescendantsInstances = ignoreList
+	rayParams.IgnoreWater = true
+
+	local result = workspace:Raycast(unitRay.Origin, unitRay.Direction * Config.MaxDistance, rayParams)
+	if not result or not result.Instance then
+		return nil
+	end
+
+	local hitModel = result.Instance:FindFirstAncestorOfClass("Model")
+	if isEnemyCharacter(hitModel) then
+		return hitModel, result.Distance
+	end
+
+	return nil
+end
+
+--// CLEANUP PREVIOUS GUI
+for _, gui in ipairs(game.CoreGui:GetChildren()) do
+	if gui.Name == "WraithTriggerbotUI" then
+		gui:Destroy()
+	end
+end
+
+--// GUI SETUP
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "WraithTriggerbotUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = game.CoreGui
+
+local function applyCorner(obj, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 6)
+	c.Parent = obj
+	return c
+end
+
+local function applyStroke(obj, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color or Color3.fromRGB(45, 45, 45)
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0.15
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
+end
+
+local hoverTween = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local pressTween = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+local function styleButton(btn, opts)
+	opts = opts or {}
+	local baseBg = opts.baseBg or Color3.fromRGB(22, 22, 22)
+	local hoverBg = opts.hoverBg or Color3.fromRGB(34, 34, 34)
+	local pressBg = opts.pressBg or Color3.fromRGB(54, 54, 54)
+	local baseText = opts.baseText or Color3.fromRGB(225, 225, 225)
+	local hoverText = opts.hoverText or Color3.fromRGB(255, 255, 255)
+	local stroke = opts.stroke
+
+	btn.AutoButtonColor = false
+	btn:SetAttribute("BaseBg", baseBg)
+	btn:SetAttribute("BaseText", baseText)
+
+	local hovered = false
+	local pressed = false
+
+	local function refresh(instant)
+		local cBg = btn:GetAttribute("BaseBg") or baseBg
+		local cText = btn:GetAttribute("BaseText") or baseText
+		local targetBg = cBg
+		local targetText = cText
+
+		if pressed then
+			targetBg = pressBg
+			targetText = Color3.fromRGB(255, 255, 255)
+		elseif hovered then
+			targetBg = hoverBg
+			targetText = hoverText
+		end
+
+		if instant then
+			btn.BackgroundColor3 = targetBg
+			btn.TextColor3 = targetText
+			if stroke then
+				stroke.Color = hovered and Color3.fromRGB(125, 125, 125) or Color3.fromRGB(45, 45, 45)
+			end
+		else
+			TweenService:Create(btn, hovered and hoverTween or pressTween, {
+				BackgroundColor3 = targetBg,
+				TextColor3 = targetText
+			}):Play()
+			if stroke then
+				TweenService:Create(stroke, hoverTween, {
+					Color = hovered and Color3.fromRGB(125, 125, 125) or Color3.fromRGB(45, 45, 45)
+				}):Play()
+			end
+		end
+	end
+
+	btn.MouseEnter:Connect(function()
+		hovered = true
+		refresh(false)
+	end)
+
+	btn.MouseLeave:Connect(function()
+		hovered = false
+		pressed = false
+		refresh(false)
+	end)
+
+	btn.MouseButton1Down:Connect(function()
+		pressed = true
+		refresh(true)
+	end)
+
+	btn.MouseButton1Up:Connect(function()
+		pressed = false
+		refresh(false)
+	end)
+
+	btn:GetAttributeChangedSignal("BaseBg"):Connect(function()
+		refresh(false)
+	end)
+	btn:GetAttributeChangedSignal("BaseText"):Connect(function()
+		refresh(false)
+	end)
+end
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 290, 0, 232)
+MainFrame.Position = UDim2.new(0.5, -145, 0.35, -116)
+MainFrame.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.ClipsDescendants = true
+MainFrame.Parent = ScreenGui
+applyCorner(MainFrame, 10)
+applyStroke(MainFrame, Color3.fromRGB(50, 50, 50), 1, 0.15)
+
+--// TOP BAR
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, 38)
+TopBar.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+TopBar.BorderSizePixel = 0
+TopBar.Parent = MainFrame
+applyCorner(TopBar, 10)
+
+local TopCover = Instance.new("Frame")
+TopCover.Size = UDim2.new(1, 0, 0, 10)
+TopCover.Position = UDim2.new(0, 0, 1, -10)
+TopCover.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+TopCover.BorderSizePixel = 0
+TopCover.Parent = TopBar
+
+local TopLine = Instance.new("Frame")
+TopLine.Size = UDim2.new(1, 0, 0, 1)
+TopLine.Position = UDim2.new(0, 0, 1, -1)
+TopLine.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+TopLine.BorderSizePixel = 0
+TopLine.Parent = TopBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Text = "triggerbot"
+TitleLabel.Size = UDim2.new(0.42, 0, 1, 0)
+TitleLabel.Position = UDim2.new(0, 14, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.TextColor3 = Color3.fromRGB(245, 245, 245)
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 13
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Parent = TopBar
+
+local CreditLabel = Instance.new("TextLabel")
+CreditLabel.Text = "by wraith"
+CreditLabel.Size = UDim2.new(0.28, 0, 1, 0)
+CreditLabel.Position = UDim2.new(0.42, 0, 0, 0)
+CreditLabel.BackgroundTransparency = 1
+CreditLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
+CreditLabel.Font = Enum.Font.GothamMedium
+CreditLabel.TextSize = 11
+CreditLabel.TextXAlignment = Enum.TextXAlignment.Left
+CreditLabel.Parent = TopBar
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Text = "×"
+CloseBtn.Size = UDim2.new(0, 24, 0, 24)
+CloseBtn.Position = UDim2.new(1, -32, 0.5, -12)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+CloseBtn.TextColor3 = Color3.fromRGB(190, 190, 190)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.Parent = TopBar
+applyCorner(CloseBtn, 5)
+local closeStroke = applyStroke(CloseBtn, Color3.fromRGB(45, 45, 45), 1, 0.2)
+styleButton(CloseBtn, {
+	baseBg = Color3.fromRGB(28, 28, 28),
+	hoverBg = Color3.fromRGB(46, 46, 46),
+	pressBg = Color3.fromRGB(235, 235, 235),
+	baseText = Color3.fromRGB(190, 190, 190),
+	hoverText = Color3.fromRGB(255, 255, 255),
+	stroke = closeStroke
+})
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Text = "-"
+MinBtn.Size = UDim2.new(0, 24, 0, 24)
+MinBtn.Position = UDim2.new(1, -60, 0.5, -12)
+MinBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+MinBtn.TextColor3 = Color3.fromRGB(190, 190, 190)
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 14
+MinBtn.Parent = TopBar
+applyCorner(MinBtn, 5)
+local minStroke = applyStroke(MinBtn, Color3.fromRGB(45, 45, 45), 1, 0.2)
+styleButton(MinBtn, {
+	baseBg = Color3.fromRGB(28, 28, 28),
+	hoverBg = Color3.fromRGB(46, 46, 46),
+	pressBg = Color3.fromRGB(66, 66, 66),
+	baseText = Color3.fromRGB(190, 190, 190),
+	hoverText = Color3.fromRGB(255, 255, 255),
+	stroke = minStroke
+})
+
+local minimized = false
+MinBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	MinBtn.Text = minimized and "+" or "-"
+	local target = minimized and UDim2.new(0, 290, 0, 38) or UDim2.new(0, 290, 0, 232)
+	TweenService:Create(MainFrame, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = target}):Play()
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	_G.WraithTriggerbotId = nil
+	ScreenGui:Destroy()
+end)
+
+--// BODY CONTROLS
+local Body = Instance.new("Frame")
+Body.Size = UDim2.new(1, -20, 1, -48)
+Body.Position = UDim2.new(0, 10, 0, 44)
+Body.BackgroundTransparency = 1
+Body.Parent = MainFrame
+
+local Layout = Instance.new("UIListLayout")
+Layout.Padding = UDim.new(0, 7)
+Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+Layout.Parent = Body
+
+local function makeToggle(labelText, initialState)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 34)
+	btn.Text = "    " .. labelText .. ": " .. (initialState and "ON" or "OFF")
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 11
+	btn.BackgroundColor3 = initialState and Color3.fromRGB(30, 30, 30) or Color3.fromRGB(20, 20, 20)
+	btn.TextColor3 = initialState and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(150, 150, 150)
+	btn.Parent = Body
+	applyCorner(btn, 6)
+	local stroke = applyStroke(btn, Color3.fromRGB(44, 44, 44), 1, 0.2)
+	styleButton(btn, {
+		baseBg = btn.BackgroundColor3,
+		hoverBg = Color3.fromRGB(40, 40, 40),
+		pressBg = Color3.fromRGB(58, 58, 58),
+		baseText = btn.TextColor3,
+		hoverText = Color3.fromRGB(255, 255, 255),
+		stroke = stroke
+	})
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.new(0, 8, 0, 8)
+	dot.Position = UDim2.new(1, -18, 0.5, -4)
+	dot.BackgroundColor3 = initialState and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(80, 80, 80)
+	dot.Parent = btn
+	applyCorner(dot, 4)
+
+	return btn, dot
+end
+
+local ToggleBtn, ToggleDot = makeToggle("Triggerbot", Config.Enabled)
+local TeamBtn, TeamDot = makeToggle("Team Check", Config.TeamCheck)
+
+local DelayRow = Instance.new("Frame")
+DelayRow.Size = UDim2.new(1, 0, 0, 32)
+DelayRow.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+DelayRow.Parent = Body
+applyCorner(DelayRow, 6)
+applyStroke(DelayRow, Color3.fromRGB(38, 38, 38), 1, 0.2)
+
+local DelayLabel = Instance.new("TextLabel")
+DelayLabel.Text = "    Delay (sec)"
+DelayLabel.Size = UDim2.new(0.55, 0, 1, 0)
+DelayLabel.BackgroundTransparency = 1
+DelayLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+DelayLabel.Font = Enum.Font.Gotham
+DelayLabel.TextSize = 11
+DelayLabel.TextXAlignment = Enum.TextXAlignment.Left
+DelayLabel.Parent = DelayRow
+
+local DelayBox = Instance.new("TextBox")
+DelayBox.Size = UDim2.new(0.38, 0, 0.72, 0)
+DelayBox.Position = UDim2.new(0.58, 0, 0.14, 0)
+DelayBox.BackgroundColor3 = Color3.fromRGB(26, 26, 26)
+DelayBox.Text = tostring(Config.FireDelay)
+DelayBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+DelayBox.Font = Enum.Font.GothamMedium
+DelayBox.TextSize = 11
+DelayBox.ClearTextOnFocus = false
+DelayBox.Parent = DelayRow
+applyCorner(DelayBox, 4)
+local delayStroke = applyStroke(DelayBox, Color3.fromRGB(48, 48, 48), 1, 0.2)
+
+DelayBox.MouseEnter:Connect(function()
+	if not DelayBox:IsFocused() then
+		TweenService:Create(DelayBox, hoverTween, {BackgroundColor3 = Color3.fromRGB(35, 35, 35)}):Play()
+		TweenService:Create(delayStroke, hoverTween, {Color = Color3.fromRGB(120, 120, 120)}):Play()
+	end
+end)
+
+DelayBox.MouseLeave:Connect(function()
+	if not DelayBox:IsFocused() then
+		TweenService:Create(DelayBox, hoverTween, {BackgroundColor3 = Color3.fromRGB(26, 26, 26)}):Play()
+		TweenService:Create(delayStroke, hoverTween, {Color = Color3.fromRGB(48, 48, 48)}):Play()
+	end
+end)
+
+DelayBox.Focused:Connect(function()
+	TweenService:Create(delayStroke, pressTween, {Color = Color3.fromRGB(225, 225, 225)}):Play()
+end)
+
+DelayBox.FocusLost:Connect(function()
+	TweenService:Create(delayStroke, hoverTween, {Color = Color3.fromRGB(48, 48, 48)}):Play()
+	local num = tonumber(DelayBox.Text)
+	if num and num >= 0 then
+		Config.FireDelay = num
+	else
+		DelayBox.Text = tostring(Config.FireDelay)
+	end
+end)
+
+local StatusFooter = Instance.new("TextLabel")
+StatusFooter.Text = "Target: None  •  [RightShift] Hide"
+StatusFooter.Size = UDim2.new(1, 0, 0, 20)
+StatusFooter.BackgroundTransparency = 1
+StatusFooter.TextColor3 = Color3.fromRGB(130, 130, 130)
+StatusFooter.Font = Enum.Font.Gotham
+StatusFooter.TextSize = 10
+StatusFooter.Parent = Body
+
+--// TOGGLE EVENTS
+ToggleBtn.MouseButton1Click:Connect(function()
+	Config.Enabled = not Config.Enabled
+	ToggleBtn.Text = "    Triggerbot: " .. (Config.Enabled and "ON" or "OFF")
+	ToggleBtn:SetAttribute("BaseBg", Config.Enabled and Color3.fromRGB(30, 30, 30) or Color3.fromRGB(20, 20, 20))
+	ToggleBtn:SetAttribute("BaseText", Config.Enabled and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(150, 150, 150))
+	TweenService:Create(ToggleDot, hoverTween, {
+		BackgroundColor3 = Config.Enabled and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(80, 80, 80)
+	}):Play()
+end)
+
+TeamBtn.MouseButton1Click:Connect(function()
+	Config.TeamCheck = not Config.TeamCheck
+	TeamBtn.Text = "    Team Check: " .. (Config.TeamCheck and "ON" or "OFF")
+	TeamBtn:SetAttribute("BaseBg", Config.TeamCheck and Color3.fromRGB(30, 30, 30) or Color3.fromRGB(20, 20, 20))
+	TeamBtn:SetAttribute("BaseText", Config.TeamCheck and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(150, 150, 150))
+	TweenService:Create(TeamDot, hoverTween, {
+		BackgroundColor3 = Config.TeamCheck and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(80, 80, 80)
+	}):Play()
+end)
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+	if not isCurrent() or gpe then return end
+	if input.KeyCode == Config.GuiKeybind then
+		MainFrame.Visible = not MainFrame.Visible
+	end
+end)
+
+--// MAIN LOOP
+RunService.Heartbeat:Connect(function()
+	if not isCurrent() then return end
+
+	if not Config.Enabled then
+		StatusFooter.Text = "Paused  •  [RightShift] Hide"
+		return
+	end
+
+	if not hasEquippedTool() then
+		StatusFooter.Text = "Equip a tool  •  [RightShift] Hide"
+		return
+	end
+
+	local targetModel, dist = getAimedEnemy()
+	if targetModel then
+		StatusFooter.Text = string.format("Locked: %s (%.0fm)", targetModel.Name, dist)
+		triggerFire()
+	else
+		StatusFooter.Text = "Target: None  •  [RightShift] Hide"
+	end
+end)
